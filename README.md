@@ -1,88 +1,116 @@
-# 🚀 MicroGig (Gigly)
+# MicroGig — Micro-Internship Marketplace
 
-MicroGig is a full-stack, real-time freelance marketplace that connects clients with skilled freelancers. It features real-time project workspaces, secure payment integrations, Redis caching for high performance, and comprehensive Prometheus observability.
+A full-stack MERN marketplace that connects clients with freelancers for short, well-scoped gigs — from posting a job and receiving applications, through hiring, a collaborative project workspace, submission and review, all the way to an escrow-style payout.
 
-## 🔗 Links
-- **Live Deployment**: [https://gigly.vercel.app](https://gigly.vercel.app)
-- **Alternate Link**: [https://micro-gig-azure.vercel.app](https://micro-gig-azure.vercel.app)
+The goal was to build something closer to how a real freelance platform actually works end-to-end, rather than just a CRUD job board — so a lot of the design centers on the *job lifecycle* (a job moves through explicit states with a full history) and on *not trusting the client* for anything money-related.
 
-## 🛠️ Tech Stack
+## Features
 
-### Frontend
-- **React 19 & Vite**: Lightning-fast modern UI.
-- **Tailwind CSS**: Utility-first styling.
-- **Framer Motion**: Smooth micro-interactions and transitions.
-- **Socket.io-client**: Real-time bidding and workspace messaging.
+### Job posting & discovery
+Clients post gigs with a category, required skills, budget, and duration. Freelancers browse with filtering by category, skill, budget range, and duration, server-side pagination, and sorting by budget or urgency — so the listings page stays fast even as job volume grows.
 
-### Backend
-- **Node.js & Express**: High-performance REST API.
-- **MongoDB & Mongoose**: Flexible document schema with middleware hooks for caching.
-- **Socket.io**: WebSockets for real-time workspaces.
-- **Redis**: Read-through cache layer for optimized database load.
-- **Razorpay**: Escrow and milestone payments integration.
-- **Prometheus (prom-client)**: Advanced API observability (metrics exposed at `/metrics`).
+### Full job lifecycle, not just a status flag
+Every job carries a `status` (`OPEN → APPLICATION_RECEIVED → IN_PROGRESS → WORK_SUBMITTED → APPROVED / REVISION_REQUESTED → ...`) and every transition is appended to a `statusHistory` array with who changed it and when. This means a job's entire journey is auditable after the fact, not just its current state — useful for dispute resolution and for showing a timeline in the UI.
 
-## ✨ Key Features
-- **Real-Time Workspaces**: Secure, job-specific WebSocket rooms for freelancers and clients to communicate instantly.
-- **Escrow & Payments**: Seamless integration with Razorpay to track payments across milestones (`PENDING`, `READY_FOR_RELEASE`, `RELEASED`).
-- **Advanced Caching**: Mongoose lifecycle hooks automatically invalidate specific Redis caches (e.g., job lists) on updates or deletions.
-- **Role-Based Data**: Single MongoDB `users` collection protected by robust Mongoose `pre('validate')` hooks to ensure freelancers don't store client data maliciously.
-- **Built-in Observability**: Tracks RED (Rate, Errors, Duration) metrics using Prometheus `/metrics` endpoint.
+### Applications & hiring
+Freelancers apply with a bid amount, proposed delivery time, and a pitch. Clients review applicants (each with their rating and skills populated inline) and hire one — which assigns the job, flips it to `IN_PROGRESS`, and rejects nothing else automatically, leaving the client free to still consider other applicants if the hire falls through.
 
-## 🚀 Getting Started
+### Collaborative project workspace
+Once a freelancer is hired, the job gets its own `workspace` — a running thread of messages and file attachments (via Cloudinary) between the client and the assigned freelancer, seeded with a welcome message on hire. Every workspace post also fires a notification to the other party. This is effectively a lightweight per-job chat, scoped to just the two people working on it.
 
-### Prerequisites
-- Node.js (v18+)
-- MongoDB (local or Atlas)
-- Redis server
-- Cloudinary, Razorpay, and Google OAuth credentials
+### Submission, review & revisions
+Freelancers submit completed work into the workspace; clients can either approve it (which flips `paymentStatus` to `READY_FOR_RELEASE`) or request revisions with feedback logged straight into the workspace thread — so revision requests aren't a separate side-channel, they're part of the same history.
 
-### Installation
+### Escrow-style payments
+A Razorpay order is only ever created once a job is `APPROVED` **and** `READY_FOR_RELEASE` — payment can't be initiated before the client has actually signed off on the work. On the verification side, the server independently recomputes and checks the Razorpay signature using HMAC-SHA256 before marking a job as paid, so a manipulated client-side response can't be used to fake a successful payout.
 
-1. **Clone the repo**
-   ```bash
-   git clone https://github.com/netacodes18/MicroGig.git
-   cd MicroGig
-   ```
+### Reviews, ratings & guilds
+After a job wraps up, both sides can leave a review; a user's average rating is recalculated automatically off their review history. Users can also belong to a **guild** — a lightweight team/group construct — and there's a guild leaderboard endpoint that aggregates total earnings, member count, and average rating per guild, sorted by top earners.
 
-2. **Install Dependencies**
-   ```bash
-   # Install backend dependencies
-   cd server
-   npm install
+### AI job-post assistant
+A Gemini-powered assistant that takes a user's rough, unstructured notes about what they need and turns them into a properly structured job title and description — meant to lower the friction of writing a good job post from scratch.
 
-   # Install frontend dependencies
-   cd ../client
-   npm install
-   ```
+### Auth, notifications & dashboards
+Email/password and Google OAuth login, both issuing the same JWT-based session. In-app notifications cover applications, hires, approvals, revisions, and workspace activity. A role-aware dashboard endpoint returns different aggregates depending on whether the logged-in user is a client (jobs posted, people hired, open openings) or a freelancer (their applications and active work).
 
-3. **Environment Variables**
-   Create a `.env` file in the `server` directory and add your credentials:
-   ```env
-   PORT=5000
-   MONGO_URI=your_mongo_uri
-   JWT_SECRET=your_jwt_secret
-   FRONTEND_URL=http://localhost:5173
-   REDIS_URL=your_redis_url
-   RAZORPAY_KEY_ID=your_key
-   RAZORPAY_KEY_SECRET=your_secret
-   CLOUDINARY_CLOUD_NAME=your_name
-   CLOUDINARY_API_KEY=your_api_key
-   CLOUDINARY_API_SECRET=your_secret
-   ```
-   Create a `.env` file in the `client` directory:
-   ```env
-   VITE_API_URL=http://localhost:5000/api
-   ```
+## Architecture
 
-4. **Run the App**
-   ```bash
-   # In the server directory
-   npm run dev
+Monorepo with a `client` and `server`, run together in development via `concurrently`.
 
-   # In the client directory
-   npm run dev
-   ```
+```
+server/
+├── controllers/     # auth, jobs, payments, reviews, users, notifications
+├── routes/            # /api/auth, /api/jobs, /api/payments, /api/reviews, /api/users, /api/notifications
+├── models/             # User, Job (with embedded statusHistory + workspace), Review, Notification
+└── middleware/          # JWT auth (protect), validation
 
-## 📈 Monitoring
-This project exposes a `/metrics` endpoint on the backend for Prometheus to scrape, enabling real-time Grafana dashboards for API latencies and traffic monitoring.
+client/src/
+├── pages/            # Home, Jobs, PostJob, Dashboard, Freelancers, Login, Signup, Settings, Notifications
+├── components/
+│   ├── jobs/            # job cards, AIAssistant (Gemini-powered job drafting)
+│   ├── dashboard/        # dashboard widgets
+│   ├── modals/            # hire/apply/review modals
+│   └── ui/                 # shared UI primitives
+├── context/            # auth context
+└── hooks/               # data-fetching hooks
+```
+
+## API Overview
+
+| Area | Examples |
+|---|---|
+| Auth | `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/google`, `GET /api/auth/me` |
+| Jobs | `GET /api/jobs`, `POST /api/jobs`, `POST /api/jobs/:id/apply`, `POST /api/jobs/:id/hire`, `POST /api/jobs/:id/submit`, `POST /api/jobs/:id/approve`, `POST /api/jobs/:id/revision`, `POST /api/jobs/:id/workspace/message`, `POST /api/jobs/generate` (AI draft) |
+| Payments | `POST /api/payments/order`, `POST /api/payments/verify` |
+| Reviews | `GET /api/reviews`, `POST /api/reviews` |
+| Users | `GET /api/users`, `GET /api/users/:id`, `GET /api/users/me/dashboard`, `GET /api/users/guilds/stats` |
+
+## Tech Stack
+
+**Client:** React, React Router, Context API
+**Server:** Node.js, Express, MongoDB / Mongoose, JWT, bcrypt
+**Integrations:** Razorpay (payments + escrow release), Google Gemini API (AI job drafting), Cloudinary (uploads), Google OAuth
+
+## Getting Started
+
+```bash
+# install everything (root, client, server)
+npm run install-all
+
+# run client + server together
+npm run dev
+```
+
+### Environment variables (`server/.env`)
+
+```env
+PORT=5000
+NODE_ENV=development
+MONGO_URI=your_mongodb_connection_string
+JWT_SECRET=your_jwt_secret
+JWT_EXPIRE=7d
+FRONTEND_URL=http://localhost:5173
+RAZORPAY_KEY_ID=your_razorpay_key_id
+RAZORPAY_KEY_SECRET=your_razorpay_key_secret
+CLOUDINARY_CLOUD_NAME=your_cloud_name
+CLOUDINARY_API_KEY=your_cloudinary_key
+CLOUDINARY_API_SECRET=your_cloudinary_secret
+GEMINI_API_KEY=your_gemini_api_key
+GOOGLE_CLIENT_ID=your_google_oauth_client_id
+```
+
+## Future Plans
+
+- **Real-time workspace** — the project workspace currently updates on a request/response basis; moving it to Socket.io would make client–freelancer messaging feel instant instead of requiring a refresh or poll.
+- **Dispute resolution flow** — right now a disagreement over `REVISION_REQUESTED` vs `APPROVED` has no formal escalation path. Adding an admin-mediated dispute state (with the existing `statusHistory` as evidence) is a natural extension.
+- **Admin/moderation panel** — tools to review flagged jobs, suspend abusive accounts, and manually intervene in stuck payments.
+- **Refunds & partial payouts** — the payment flow currently only handles a single full release; partial releases (for milestone-based gigs) and refunds for cancelled jobs aren't handled yet.
+- **Automated testing & CI** — the project doesn't yet have a test suite; adding Jest/Supertest coverage for the payment verification and job-status transitions specifically would harden the parts of the app that matter most.
+- **Search improvements** — job search is currently query-based filtering on MongoDB directly; introducing a dedicated search index (e.g. Atlas Search or Elasticsearch) would allow fuzzier, faster full-text search as the number of listings grows.
+- **Guild features** — guilds currently only power a read-only leaderboard; turning them into proper team workspaces (shared job pools, team billing) would make the concept more useful.
+- **Mobile-friendly / PWA** — making the client installable and usable offline for checking notifications and workspace updates on the go.
+
+## Contributors
+
+- **Chirag Bhalla**
+- **Utkarsh Pratap**
