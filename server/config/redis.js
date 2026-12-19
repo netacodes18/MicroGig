@@ -13,12 +13,10 @@ const client = redis.createClient({
   socket: {
     connectTimeout: REDIS_OP_TIMEOUT_MS,
     reconnectStrategy: (retries) => {
-      if (retries > 5) {
-        console.log('🛑 Redis reconnect attempts exhausted. Running in DB-only mode.');
-        return new Error('Max retries reached');
-      }
-      // Reconnect progressively up to 3 seconds apart
-      return Math.min(retries * 100, 3000);
+      // Never give up: disableOfflineQueue + the circuit breaker keep requests
+      // flowing to the DB, so retrying costs one connection attempt per backoff.
+      if (retries === 10) console.log('⚠️ Redis still down, retrying every 5s (serving from DB)');
+      return Math.min(100 * 2 ** retries, 5000) + Math.floor(Math.random() * 200);
     }
   },
   commandsQueueMaxLength: 10000,
@@ -99,7 +97,6 @@ const scanBreaker = new CircuitBreaker(_scanAndDelete, breakerOptions);
   breaker.on('open', () => console.warn(`🔴 Redis Circuit Breaker [${name}] OPENED (falling back to DB)`));
   breaker.on('halfOpen', () => console.log(`🟡 Redis Circuit Breaker [${name}] HALF-OPEN (testing recovery...)`));
   breaker.on('close', () => console.log(`🟢 Redis Circuit Breaker [${name}] CLOSED (recovered, cache active)`));
-  breaker.on('reject', () => console.log(`🚫 Redis Circuit Breaker [${name}] REJECTED request (Fast-fail)`)); 
 });
 
 // Exported helper wrappers
